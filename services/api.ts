@@ -1,234 +1,129 @@
-import { GenRequest, GenResponse } from '../types';
-import { GoogleGenAI } from "@google/genai";
+import { ApiErrorCode, AspectRatio, GeneratedImage, GenerationSettings, GenRequest, Quality } from '../types';
 
-/**
- * Generates a nice placeholder image using Canvas
- */
-const createMockImage = (width: number, height: number, text: string): string => {
-  try {
-    const canvas = document.createElement('canvas');
-    // Ensure valid dimensions
-    canvas.width = Math.max(width, 100);
-    canvas.height = Math.max(height, 100);
-    
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error("No canvas context");
-
-    // Background
-    const grd = ctx.createLinearGradient(0, 0, width, height);
-    grd.addColorStop(0, "#312e81"); // indigo-900
-    grd.addColorStop(1, "#1e1b4b"); // indigo-950
-    ctx.fillStyle = grd;
-    ctx.fillRect(0, 0, width, height);
-
-    // Pattern
-    ctx.strokeStyle = "#4338ca"; // indigo-700
-    ctx.lineWidth = 2;
-    for(let i=0; i<width; i+=40) {
-        ctx.beginPath();
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i, height);
-        ctx.stroke();
-    }
-
-    // Text
-    ctx.shadowColor = "rgba(0,0,0,0.5)";
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = "#e0e7ff"; // indigo-100
-    ctx.font = "bold 24px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("GENERATION FAILED", width / 2, height / 2 - 25);
-    
-    ctx.font = "16px sans-serif";
-    ctx.fillStyle = "#f87171"; // red-400
-    // Split long text
-    const words = text.split(' ');
-    let line = '';
-    let y = height / 2 + 15;
-    for (let n = 0; n < words.length; n++) {
-        const testLine = line + words[n] + ' ';
-        const metrics = ctx.measureText(testLine);
-        if (metrics.width > width - 40 && n > 0) {
-             ctx.fillText(line, width / 2, y);
-             line = words[n] + ' ';
-             y += 20;
-        } else {
-             line = testLine;
-        }
-    }
-    ctx.fillText(line, width / 2, y);
-
-    return canvas.toDataURL('image/png');
-  } catch (e) {
-    console.warn("Canvas mock failed, using fallback pixel");
-    return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+export class AppError extends Error {
+  constructor(public code: ApiErrorCode, message: string) {
+    super(message);
   }
-};
-
-/**
- * Generates images using Gemini API when local backend is down.
- * Supports multiple images.
- */
-const generateWithGemini = async (payload: GenRequest): Promise<GenResponse> => {
-    const apiKey = process.env.API_KEY;
-    if (!apiKey) throw new Error("No API Key available for Gemini fallback");
-
-    console.log("Local backend failed. Switching to Gemini Cloud generation...");
-    
-    const ai = new GoogleGenAI({ apiKey });
-    
-    const aspect = payload.aspect || "1:1";
-    const count = payload.count || 1;
-    const results = [];
-
-    // Execute sequentially to avoid rate limits on free tier
-    for (let i = 0; i < count; i++) {
-        try {
-            const response = await ai.models.generateContent({
-                model: 'gemini-2.5-flash-image',
-                contents: {
-                    parts: [{ text: payload.prompt }]
-                },
-                config: {
-                    imageConfig: {
-                        aspectRatio: aspect as any
-                    }
-                }
-            });
-
-            let dataUrl = "";
-            let refusalText = "";
-
-            if (response.candidates?.[0]?.content?.parts) {
-                for (const part of response.candidates[0].content.parts) {
-                    if (part.inlineData) {
-                        dataUrl = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
-                        break;
-                    } else if (part.text) {
-                        refusalText += part.text;
-                    }
-                }
-            }
-
-            if (!dataUrl) {
-                const finishReason = response.candidates?.[0]?.finishReason;
-                const errorDetails = refusalText || finishReason || "Unknown Error";
-                throw new Error(errorDetails);
-            }
-
-            results.push({
-                index: i + 1,
-                seed: Math.floor(Math.random() * 999999),
-                data_url: dataUrl
-            });
-
-        } catch (e: any) {
-            console.warn(`Gemini generation index ${i + 1} failed:`, e);
-            
-            // Calculate dimensions for mock image
-            let w = 512, h = 512;
-            if (payload.aspect === "9:16") { w = 512; h = 912; }
-            else if (payload.aspect === "16:9") { w = 1024; h = 576; }
-            else if (payload.aspect === "1:1") { w = 768; h = 768; }
-
-            const reason = e.message.length > 30 ? e.message.substring(0, 27) + "..." : e.message;
-
-            results.push({
-                index: i + 1,
-                seed: 0,
-                data_url: createMockImage(w, h, `${reason}`)
-            });
-        }
-    }
-
-    return {
-        status: "ok",
-        results: results,
-        message: "Generated using Gemini Cloud (Local Backend Unavailable)"
-    };
 }
 
-/**
- * Simulates API response when backend is offline and no API key
- */
-const mockGenerate = async (payload: GenRequest): Promise<GenResponse> => {
-  console.log("Generating mock response for:", payload);
-  await new Promise(resolve => setTimeout(resolve, 800)); // Simulate latency
-
-  const count = payload.count || 1;
-  let w = payload.width || 512;
-  let h = payload.height || 768;
-  
-  if (!payload.width && payload.aspect) {
-      if (payload.aspect === "16:9") { w = 1024; h = 576; }
-      else if (payload.aspect === "1:1") { w = 768; h = 768; }
-      else { w = 512; h = 912; }
+/** Sends a question to the server part of eMage (server/api.ts). */
+export async function ask<T>(path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  let data: any;
+  try {
+    res = await fetch(`/api/${path}`, body === undefined ? undefined : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    data = await res.json();
+  } catch {
+    throw new AppError('failed', 'The eMage server does not answer. Start the app with "npm run dev".');
   }
+  if (!res.ok) throw new AppError(data?.error?.code ?? 'failed', data?.error?.message ?? `Error ${res.status}`);
+  return data;
+}
 
-  const results = Array.from({ length: count }).map((_, i) => ({
-    index: i + 1,
-    seed: Math.floor(Math.random() * 999999),
-    data_url: createMockImage(w, h, "Preview (Backend Offline)")
-  }));
+export interface CloudStatus {
+  ready: boolean;
+  code?: ApiErrorCode;
+  message?: string;
+}
 
-  return {
-    status: "ok",
-    results,
-    message: "Mock Mode: Backend unreachable & No API Key"
-  };
+export const cloudStatus = () =>
+  ask<CloudStatus>('status').catch((e: AppError): CloudStatus => ({ ready: false, code: e.code, message: e.message }));
+
+/* ---- Sizes and the free pictures of the day ---- */
+
+// The free service counts at least one megapixel, so "fast" stays just below it.
+const SIZES: Record<Quality, Record<AspectRatio, [number, number]>> = {
+  fast: { '16:9': [1360, 768], '9:16': [768, 1360], '1:1': [1024, 1024] },
+  best: { '16:9': [1920, 1088], '9:16': [1088, 1920], '1:1': [1440, 1440] },
 };
 
-export async function generateImages(payload: GenRequest, backendUrl: string): Promise<GenResponse> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000);
+export const REFERENCE_SIZE = 500; // Cloudflare wants references smaller than 512 x 512.
+const MEGAPIXEL = 1024 * 1024;
+const FREE_PER_DAY = 10000;
 
+/** Neurons for one picture, from the Cloudflare price list (December 2026). */
+export function costOf(quality: Quality, aspect: AspectRatio, references = 0): number {
+  const [w, h] = SIZES[quality][aspect];
+  const more = Math.max(0, (w * h) / MEGAPIXEL - 1);
+  const input = (references * REFERENCE_SIZE ** 2) / MEGAPIXEL;
+  return quality === 'fast' ? 104.2 + 104.2 * more + 21.48 * input : 1363.64 + 181.82 * more + 181.82 * input;
+}
+
+const USAGE_KEY = 'emage-usage';
+const today = () => new Date().toISOString().slice(0, 10); // The free amount starts anew at 00:00 UTC.
+
+function used(): number {
   try {
-    if (!backendUrl.startsWith("http")) {
-       throw new Error("Invalid Backend URL");
-    }
-
-    try {
-        const response = await fetch(backendUrl, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify(payload),
-            signal: controller.signal
-        });
-        
-        if (!response.ok) {
-            throw new Error(`Server returned ${response.status}: ${response.statusText}`);
-        }
-
-        const data = await response.json();
-        return data;
-    } catch (e: any) {
-        if (e.name === 'AbortError') {
-            throw new Error("Connection timed out (Local server took too long)");
-        }
-        throw e;
-    } finally {
-        clearTimeout(timeoutId);
-    }
-
-  } catch (error) {
-    console.warn("Primary generation failed. Switching to fallback.", error);
-    
-    // 1. Try Gemini Fallback
-    if (process.env.API_KEY) {
-        try {
-            return await generateWithGemini(payload);
-        } catch (geminiError: any) {
-            console.error("Gemini fallback failed (Check quota or key). Switching to Mock.", geminiError);
-            // Don't throw here; fall through to mockGenerate so the app remains usable
-        }
-    } else {
-        console.warn("No API_KEY found in process.env. Skipping Gemini fallback.");
-    }
-
-    // 2. Fallback to Mock (Safety Net)
-    return await mockGenerate(payload);
+    const saved = JSON.parse(localStorage.getItem(USAGE_KEY) ?? '');
+    return saved.day === today() ? saved.neurons : 0;
+  } catch {
+    return 0;
   }
+}
+
+const setUsed = (neurons: number) => localStorage.setItem(USAGE_KEY, JSON.stringify({ day: today(), neurons }));
+
+/** About how many pictures are still free today. Only counts what this browser made. */
+export const picturesLeft = (quality: Quality, aspect: AspectRatio, references = 0) =>
+  Math.max(0, Math.floor((FREE_PER_DAY - used()) / costOf(quality, aspect, references)));
+
+/* ---- Pictures ---- */
+
+async function cloudImage(payload: GenRequest, quality: Quality, index: number): Promise<GeneratedImage> {
+  const [width, height] = SIZES[quality][payload.aspect];
+  const references = payload.references ?? [];
+  try {
+    const data = await ask<{ image: string; seed: number }>('image', {
+      prompt: payload.prompt,
+      width,
+      height,
+      quality,
+      references,
+      seed: payload.seed == null ? undefined : payload.seed + index,
+    });
+    setUsed(used() + costOf(quality, payload.aspect, references.length));
+    return { index: index + 1, seed: data.seed, data_url: data.image };
+  } catch (e) {
+    if (e instanceof AppError && e.code === 'daily_limit') setUsed(Math.max(used(), FREE_PER_DAY - costOf('fast', '1:1') / 2));
+    throw e;
+  }
+}
+
+async function ownServer(payload: GenRequest, backendUrl: string): Promise<GeneratedImage[]> {
+  if (!/^https?:\/\//.test(backendUrl)) throw new AppError('failed', 'The backend URL has to start with http:// or https://');
+  const { references: _, ...rest } = payload;
+  try {
+    const res = await fetch(backendUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...rest, model_id: 'auto' }),
+      signal: AbortSignal.timeout(300000),
+    });
+    if (!res.ok) throw new AppError('failed', `Your server answered with error ${res.status}.`);
+    const data = await res.json();
+    if (!data.results?.length) throw new AppError('failed', data.message || 'Your server sent no picture.');
+    return data.results;
+  } catch (e: any) {
+    if (e instanceof AppError) throw e;
+    throw new AppError('failed', e?.name === 'TimeoutError' ? 'Your server took longer than 5 minutes.' : `Your server at ${backendUrl} cannot be reached.`);
+  }
+}
+
+/** Makes the pictures. If only some of them work, these come back together with a warning. */
+export async function generateImages(
+  payload: GenRequest,
+  settings: Pick<GenerationSettings, 'engine' | 'quality' | 'backendUrl'>,
+): Promise<{ images: GeneratedImage[]; warning?: string }> {
+  if (settings.engine === 'own') return { images: await ownServer(payload, settings.backendUrl) };
+
+  const count = payload.count ?? 1;
+  const all = await Promise.allSettled(Array.from({ length: count }, (_, i) => cloudImage(payload, settings.quality, i)));
+  const images = all.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const failed = all.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (!images.length && failed) throw failed.reason;
+  return { images, warning: failed && `${images.length} of ${count} pictures are ready. ${failed.reason.message}` };
 }
