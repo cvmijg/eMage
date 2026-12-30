@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { GeneratedImage } from '../types';
+import { downloadImage } from '../utils/image';
 import { Download, Maximize2, X } from 'lucide-react';
 
 interface ImageGalleryProps {
@@ -24,12 +25,7 @@ const ImageGallery: React.FC<ImageGalleryProps> = ({ images, onSelect }) => {
 
   const handleDownload = (img: GeneratedImage, e: React.MouseEvent) => {
     e.stopPropagation();
-    const link = document.createElement('a');
-    link.href = img.data_url;
-    link.download = `cmage-${img.seed}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadImage(img.data_url, `eMage-${img.seed}`);
   };
 
   return (

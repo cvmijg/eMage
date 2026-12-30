@@ -1,14 +1,16 @@
 import React from 'react';
-import { AspectRatio, GenerationSettings, StyleMode } from '../types';
-import { Sliders, Zap, LayoutTemplate, Image as ImageIcon, Sparkles, Server } from 'lucide-react';
+import { AspectRatio, Engine, GenerationSettings, Quality, StyleMode } from '../types';
+import { Sliders, Zap, LayoutTemplate, Image as ImageIcon, Sparkles, Server, Gem } from 'lucide-react';
+import QualityPicker from './QualityPicker';
 
 interface SettingsPanelProps {
   settings: GenerationSettings;
   onChange: (newSettings: GenerationSettings) => void;
   loading: boolean;
+  picturesLeft: Record<Quality, number>;
 }
 
-const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, loading }) => {
+const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, loading, picturesLeft }) => {
   
   const update = (key: keyof GenerationSettings, value: any) => {
     onChange({ ...settings, [key]: value });
@@ -16,7 +18,41 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, loadi
 
   return (
     <div className="w-full h-full flex flex-col gap-6 p-4">
-      
+
+      {/* Where the pictures are made */}
+      <div className="space-y-3">
+        <label className="flex items-center gap-2 text-sm font-medium text-gray-300">
+          <Server size={16} className="text-green-500" />
+          <span>Pictures from</span>
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          {([['cloud', 'Free cloud'], ['own', 'My server']] as [Engine, string][]).map(([engine, name]) => (
+            <button
+              key={engine}
+              onClick={() => update('engine', engine)}
+              disabled={loading}
+              className={`px-3 py-2 text-sm rounded-lg border transition-all ${
+                settings.engine === engine
+                  ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-900/50'
+                  : 'bg-gray-800 border-gray-700 text-gray-400 hover:bg-gray-750 hover:border-gray-600'
+              }`}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {settings.engine === 'cloud' && (
+        <div className="space-y-3">
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-300">
+            <Gem size={16} className="text-purple-400" />
+            <span>Quality</span>
+          </label>
+          <QualityPicker value={settings.quality} onChange={(q) => update('quality', q)} left={picturesLeft} disabled={loading} />
+        </div>
+      )}
+
       {/* Style Mode */}
       <div className="space-y-3">
         <label className="flex items-center gap-2 text-sm font-medium text-gray-300">
@@ -88,6 +124,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, loadi
             />
         </div>
 
+        {settings.engine === 'own' && (<>
         {/* Steps */}
         <div className="space-y-2">
             <div className="flex justify-between text-xs text-gray-400">
@@ -133,6 +170,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, loadi
               placeholder="http://localhost:8000/generate"
            />
         </div>
+        </>)}
       </div>
 
     </div>
